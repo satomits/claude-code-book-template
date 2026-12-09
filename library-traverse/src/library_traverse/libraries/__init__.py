@@ -6,6 +6,7 @@ from .kawasaki import KawasakiLibrary
 from .limedio import AtsugiLibrary, KanagawaPrefLibrary, MachidaLibrary, YokohamaLibrary
 from .nec_lics_saas import HadanoLibrary, IseharaLibrary
 from .nec_lics_xp import YamatoLibrary
+from .zama import ZamaLibrary
 
 # library_id -> スクレイパークラスのマッピング
 LIBRARY_REGISTRY: dict[str, type] = {
@@ -19,6 +20,7 @@ LIBRARY_REGISTRY: dict[str, type] = {
     "yamato": YamatoLibrary,
     "isehara": IseharaLibrary,
     "atsugi": AtsugiLibrary,
+    "zama": ZamaLibrary,
 }
 
 __all__ = [
@@ -34,4 +36,5 @@ __all__ = [
     "YamatoLibrary",
     "IseharaLibrary",
     "AtsugiLibrary",
+    "ZamaLibrary",
 ]

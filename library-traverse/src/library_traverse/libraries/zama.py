@@ -1,0 +1,380 @@
+"""
+座間市立図書館スクレイパー (CSP 形式の OPAC: /opw/OPW/*.CSP)
+
+OPAC: https://www.library.zama.kanagawa.jp/opw/OPW/OPWSRCH2.CSP?DB=LIB&MODE=1
+ログイン: OPWLOGINTIME.CSP?DB=LIB&MODE=1&NEXTPID=OPWUSERINFO
+  → ログイン後に利用者情報ページ (OPWUSERINFO.CSP) へ遷移する。
+
+ログイン画面は robots.txt で外部からの取得が禁止されており、実ページを見ずに
+実装している。そのため入力欄やテーブルは固定のセレクタではなく、
+  - ログイン: パスワード欄 (type=password) と同じフォームのテキスト欄
+  - 一覧: 見出し行の語 (「返却」「順位」「書名」など)
+で探す。見つからない場合は、個人情報を含まない画面構造 (ページタイトル、
+入力欄の name、テーブル見出し、リンク文言) をエラーに出すので、それを見て直す。
+"""
+import re
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup, Tag
+from playwright.async_api import Page, async_playwright
+
+from ..models import LoanItem, ReservationItem
+
+BASE_ZAMA = "https://www.library.zama.kanagawa.jp/opw/OPW/"
+LOGIN_URL = BASE_ZAMA + "OPWLOGINTIME.CSP?DB=LIB&MODE=1&NEXTPID=OPWUSERINFO"
+USERINFO_URL = BASE_ZAMA + "OPWUSERINFO.CSP?DB=LIB&MODE=1"
+
+JST = timezone(timedelta(hours=9))
+
+# 見出し語
+TITLE_KEYS = ("書名", "タイトル", "資料名", "書誌")
+AUTHOR_KEYS = ("著者",)
+DUE_KEYS = ("返却",)
+STATUS_KEYS = ("状態", "状況")
+POSITION_KEYS = ("順位",)
+UNTIL_KEYS = ("取置", "取り置", "期限", "確保")
+PICKUP_KEYS = ("受取",)
+RESERVATION_MARKERS = ("順位", "予約日", "取置", "取り置", "受取", "確保")
+
+EMPTY_MARKERS = ("ありません", "0件", "０件", "該当する資料はありません")
+
+
+class ZamaLibrary:
+    """座間市立図書館スクレイパー (Playwright 使用)"""
+
+    name = "座間市立図書館"
+
+    def __init__(self, card_number: str, password: str) -> None:
+        self.card_number = card_number
+        self.password = password
+        self._playwright = None
+        self._browser = None
+        self._page: Page | None = None
+        self._userinfo_html: str = ""
+        self._userinfo_url: str = ""
+
+    async def __aenter__(self) -> "ZamaLibrary":
+        self._playwright = await async_playwright().start()
+        self._browser = await self._playwright.chromium.launch(headless=True)
+        context = await self._browser.new_context(
+            locale="ja-JP",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
+        )
+        self._page = await context.new_page()
+        self._page.set_default_timeout(60000)
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        if self._browser:
+            await self._browser.close()
+        if self._playwright:
+            await self._playwright.stop()
+
+    # ---------- ログイン ----------
+
+    async def login(self) -> bool:
+        page = self._page
+        assert page is not None
+        await page.goto(LOGIN_URL)
+        await page.wait_for_load_state("networkidle")
+
+        pw = page.locator('input[type="password"]').first
+        if not await pw.count():
+            raise RuntimeError("ログイン欄が見つかりません | " + await self._diag())
+
+        # パスワード欄と同じフォームにある、表示中のテキスト系入力欄をカード番号欄とみなす
+        marked = await pw.evaluate(
+            """(pw) => {
+                const root = pw.form || document;
+                const cands = [...root.querySelectorAll('input')].filter(el => {
+                    const t = (el.getAttribute('type') || 'text').toLowerCase();
+                    return ['text', 'tel', 'number', 'email', ''].includes(t)
+                        && el.offsetParent !== null && !el.disabled && !el.readOnly;
+                });
+                if (!cands.length) return false;
+                cands[0].setAttribute('data-lt-card', '1');
+                return true;
+            }"""
+        )
+        if not marked:
+            raise RuntimeError("カード番号欄が見つかりません | " + await self._diag())
+
+        await page.fill('input[data-lt-card="1"]', self.card_number)
+        await pw.fill(self.password)
+
+        # 送信ボタン: 「ログイン」と書かれたボタンを優先し、次にフォーム内の submit。無ければ Enter
+        form = 'form:has(input[type="password"]) '
+        submit = None
+        for sel in (
+            form + 'input[type="submit"][value*="ログイン"]',
+            form + 'input[type="button"][value*="ログイン"]',
+            form + 'button:has-text("ログイン")',
+            'input[type="submit"][value*="ログイン"]',
+            'input[type="button"][value*="ログイン"]',
+            'button:has-text("ログイン")',
+            form + 'input[type="submit"]',
+            form + 'input[type="image"]',
+        ):
+            loc = page.locator(sel).first
+            if await loc.count() and await loc.is_visible():
+                submit = loc
+                break
+        try:
+            async with page.expect_navigation(timeout=30000):
+                if submit is not None:
+                    await submit.click()
+                else:
+                    await pw.press("Enter")
+        except Exception:  # noqa: BLE001  (Ajax ログインなど遷移しない場合)
+            pass
+        await page.wait_for_load_state("networkidle")
+
+        html = await page.content()
+        still_login = await page.locator('input[type="password"]').count()
+        if "ログアウト" not in html and still_login:
+            # 認証失敗。アカウントロックを避けるため例外にせず (=リトライさせず) False を返す
+            print(f"[座間] ログイン失敗: {_error_text(html)} | {await self._diag()}")
+            return False
+
+        # ログイン後の遷移先が利用者情報でなければ移動する
+        if "OPWUSERINFO" not in page.url.upper():
+            await page.goto(USERINFO_URL)
+            await page.wait_for_load_state("networkidle")
+        self._userinfo_html = await page.content()
+        self._userinfo_url = page.url
+        return True
+
+    # ---------- 一覧取得 ----------
+
+    async def get_loans(self) -> list[LoanItem]:
+        rows = await self._collect("loan", ("貸出状況", "貸出中", "借りている", "貸出一覧", "貸出"))
+        items: list[LoanItem] = []
+        for r in rows:
+            title, author = _title_author(r)
+            if not title:
+                continue
+            items.append(LoanItem(
+                title=title,
+                author=author,
+                due_date=_parse_date(_pick(r, DUE_KEYS)),
+            ))
+        return items
+
+    async def get_reservations(self) -> list[ReservationItem]:
+        rows = await self._collect("reservation", ("予約状況", "予約中", "予約している", "予約一覧", "予約"))
+        items: list[ReservationItem] = []
+        for r in rows:
+            title, author = _title_author(r)
+            if not title:
+                continue
+            pos_text = _pick(r, POSITION_KEYS)
+            m = re.search(r"\d+", pos_text.translate(_ZEN2HAN))
+            items.append(ReservationItem(
+                title=title,
+                author=author,
+                status=_pick(r, STATUS_KEYS),
+                position=int(m.group()) if m else None,
+                available_until=_parse_date(_pick(r, UNTIL_KEYS, exclude=("予約日",))),
+                pickup_location=_pick(r, PICKUP_KEYS),
+            ))
+        return items
+
+    async def _collect(self, kind: str, link_words: tuple[str, ...]) -> list[dict[str, str]]:
+        """利用者情報ページ → (無ければ) 一覧ページへのリンク先 の順で、該当テーブルの行を集める。"""
+        page = self._page
+        assert page is not None
+
+        soup = BeautifulSoup(self._userinfo_html, "html.parser")
+        tables = _find_tables(soup, kind)
+        if tables:
+            return [row for t in tables for row in t]
+
+        href = _find_link(soup, link_words, kind)
+        if href:
+            await page.goto(urljoin(self._userinfo_url, href))
+            await page.wait_for_load_state("networkidle")
+            html = await page.content()
+            soup2 = BeautifulSoup(html, "html.parser")
+            tables = _find_tables(soup2, kind)
+            if tables:
+                return [row for t in tables for row in t]
+            if _looks_empty(soup2):
+                return []
+            raise RuntimeError(f"{_KIND_JA[kind]}一覧を読み取れません | " + _diag_soup(soup2, page.url))
+
+        if _looks_empty(soup):
+            return []
+        raise RuntimeError(
+            f"{_KIND_JA[kind]}一覧が見つかりません | " + _diag_soup(soup, self._userinfo_url)
+        )
+
+    async def enrich_authors(self, loans: list, reservations: list) -> None:
+        pass
+
+    async def logout(self) -> None:
+        if self._page:
+            try:
+                await self._page.click("text=ログアウト", timeout=5000)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _diag(self) -> str:
+        page = self._page
+        assert page is not None
+        return _diag_soup(BeautifulSoup(await page.content(), "html.parser"), page.url)
+
+
+_KIND_JA = {"loan": "貸出", "reservation": "予約"}
+_ZEN2HAN = str.maketrans("０１２３４５６７８９／．－", "0123456789/.-")
+
+
+# ---------- テーブル解析 ----------
+
+def _cells(tr: Tag) -> list[str]:
+    return [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"], recursive=False)]
+
+
+def _find_tables(soup: BeautifulSoup, kind: str) -> list[list[dict[str, str]]]:
+    """見出し語でテーブルを判定し、各行を {見出し: 値} の辞書のリストにして返す。"""
+    found: list[list[dict[str, str]]] = []
+    for table in soup.find_all("table"):
+        if table.find("table"):  # レイアウト用の入れ子テーブルは除外
+            continue
+        trs = table.find_all("tr")
+        if len(trs) < 2:
+            continue
+        # 見出し行: th を含む最初の行。無ければ1行目
+        head_idx = next((i for i, tr in enumerate(trs) if tr.find("th", recursive=False)), 0)
+        headers = _cells(trs[head_idx])
+        if not headers or any(len(h) > 20 for h in headers):
+            continue
+        joined = " ".join(headers)
+        if not any(k in joined for k in TITLE_KEYS):
+            continue
+        is_loan = any(k in joined for k in DUE_KEYS)
+        is_resv = not is_loan and any(k in joined for k in RESERVATION_MARKERS)
+        if (kind == "loan" and not is_loan) or (kind == "reservation" and not is_resv):
+            continue
+        rows: list[dict[str, str]] = []
+        for tr in trs[head_idx + 1:]:
+            vals = _cells(tr)
+            if len(vals) < 2:
+                continue
+            # 先頭が行番号の th などで1列ずれている場合は右寄せでそろえる
+            if len(vals) == len(headers) - 1:
+                vals = [""] + vals
+            rows.append({h: (vals[i] if i < len(vals) else "") for i, h in enumerate(headers)})
+        found.append(rows)
+    return found
+
+
+def _pick(row: dict[str, str], keys: tuple[str, ...], exclude: tuple[str, ...] = ()) -> str:
+    for h, v in row.items():
+        if any(k in h for k in keys) and not any(x in h for x in exclude):
+            return v
+    return ""
+
+
+def _title_author(row: dict[str, str]) -> tuple[str, str]:
+    title = _pick(row, TITLE_KEYS).strip()
+    author = _pick(row, AUTHOR_KEYS).strip()
+    if title and not author:
+        # 「書名 ／ 著者」形式を分割
+        parts = re.split(r"\s*[／/]\s*", title, maxsplit=1)
+        if len(parts) == 2 and parts[1]:
+            title, author = parts[0], parts[1]
+    return title, author
+
+
+def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> str | None:
+    ng = ("履歴", "かご", "ログ", "延長", "取消") if kind == "loan" else ("履歴", "かご", "ログ", "取消", "方法")
+    for word in words:  # 具体的な語から順に探す
+        for a in soup.find_all("a", href=True):
+            text = a.get_text(strip=True)
+            if word in text and len(text) <= 20 and not any(x in text for x in ng):
+                href = a["href"]
+                if href.startswith(("javascript:", "#")):
+                    continue
+                return href
+    return None
+
+
+def _looks_empty(soup: BeautifulSoup) -> bool:
+    text = soup.get_text(" ", strip=True)
+    return any(m in text for m in EMPTY_MARKERS)
+
+
+# ---------- 日付 ----------
+
+_REIWA_BASE = 2018
+
+
+def _parse_date(text: str) -> date | None:
+    if not text:
+        return None
+    t = text.translate(_ZEN2HAN)
+    m = re.search(r"(20\d{2})\s*[/\-.年]\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})", t)
+    if m:
+        return _safe_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"(?:R|令和)\s*(\d{1,2})\s*[/\-.年]\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})", t)
+    if m:
+        return _safe_date(_REIWA_BASE + int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"(?<!\d)(\d{1,2})\s*[/月]\s*(\d{1,2})(?!\d)", t)
+    if m:  # 年なし: 今日から見て近い方の年
+        today = datetime.now(JST).date()
+        d = _safe_date(today.year, int(m.group(1)), int(m.group(2)))
+        if d and (d - today).days < -180:
+            d = _safe_date(today.year + 1, d.month, d.day)
+        elif d and (d - today).days > 180:
+            d = _safe_date(today.year - 1, d.month, d.day)
+        return d
+    return None
+
+
+def _safe_date(y: int, m: int, d: int) -> date | None:
+    try:
+        return date(y, m, d)
+    except ValueError:
+        return None
+
+
+# ---------- 診断用 (個人情報を含めない) ----------
+
+def _error_text(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    for el in soup.find_all(string=re.compile(r"誤|違|正しく|エラー|できません|無効|ロック")):
+        s = el.strip()
+        if 0 < len(s) <= 80:
+            return s
+    return "(メッセージなし)"
+
+
+def _diag_soup(soup: BeautifulSoup, url: str) -> str:
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    path = urlsplit(url).path.rsplit("/", 1)[-1]
+    inputs = [
+        f"{i.get('name', '')}:{i.get('type', 'text')}"
+        for i in soup.find_all("input")
+        if i.get("type", "text") not in ("hidden",)
+    ][:12]
+    headers = []
+    for table in soup.find_all("table"):
+        if table.find("table"):
+            continue
+        tr = table.find("tr")
+        if tr:
+            h = [c for c in _cells(tr) if len(c) <= 12]
+            if h:
+                headers.append("/".join(h[:10]))
+    links = sorted({
+        a.get_text(strip=True) for a in soup.find_all("a")
+        if re.search(r"貸出|予約|利用|ログ|一覧", a.get_text(strip=True))
+        and len(a.get_text(strip=True)) <= 15
+    })[:15]
+    s = f"page={path} title={title} inputs={inputs} tables={headers[:8]} links={links}"
+    return s[:900]
