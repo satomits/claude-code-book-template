@@ -41,7 +41,11 @@ RESERVATION_MARKERS = ("予約日", "取置", "取り置", "受取", "確保")
 # 一覧ではない（ランキング・新着など）ページやリンクを示す語
 NOT_MINE_WORDS = ("多い", "ランキング", "ベスト", "新着", "おすすめ", "人気")
 
-EMPTY_MARKERS = ("ありません", "該当する資料はありません")
+# 一覧が空のときの文言（実測 2026-12: 利用者のページに「貸出データはありません。」「予約データはありません。」）
+EMPTY_MARKERS = {
+    "loan": ("貸出データはありません", "貸出中の資料はありません"),
+    "reservation": ("予約データはありません", "予約中の資料はありません"),
+}
 
 
 class ZamaLibrary:
@@ -167,7 +171,7 @@ class ZamaLibrary:
     # ---------- 一覧取得 ----------
 
     async def get_loans(self) -> list[LoanItem]:
-        rows = await self._collect("loan", ("貸出状況", "貸出中", "借りている", "貸出一覧", "貸出"))
+        rows = await self._collect("loan", ("貸出一覧", "貸出状況", "貸出中", "借りている"))
         items: list[LoanItem] = []
         for r in rows:
             title, author = _title_author(r)
@@ -181,7 +185,7 @@ class ZamaLibrary:
         return items
 
     async def get_reservations(self) -> list[ReservationItem]:
-        rows = await self._collect("reservation", ("予約状況", "予約中", "予約している", "予約一覧", "予約"))
+        rows = await self._collect("reservation", ("予約一覧", "予約状況", "予約中", "予約している"))
         items: list[ReservationItem] = []
         for r in rows:
             title, author = _title_author(r)
@@ -209,6 +213,9 @@ class ZamaLibrary:
         if tables:
             return [row for t in tables for row in t]
 
+        if _looks_empty(soup, kind):
+            return []
+
         href = _find_link(soup, link_words, kind)
         if href:
             await page.goto(urljoin(self._userinfo_url, href))
@@ -219,11 +226,11 @@ class ZamaLibrary:
             tables = _find_tables(soup2, kind)
             if tables:
                 return [row for t in tables for row in t]
-            if _looks_empty(soup2):
+            if _looks_empty(soup2, kind):
                 return []
             raise RuntimeError(f"{_KIND_JA[kind]}一覧を読み取れません | " + _diag_soup(soup2, page.url))
 
-        if _looks_empty(soup):
+        if _looks_empty(soup, kind):
             return []
         raise RuntimeError(
             f"{_KIND_JA[kind]}一覧が見つかりません | " + _diag_soup(soup, self._userinfo_url)
@@ -310,7 +317,8 @@ def _title_author(row: dict[str, str]) -> tuple[str, str]:
 
 
 def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> str | None:
-    ng = ("履歴", "かご", "ログ", "延長", "取消") if kind == "loan" else ("履歴", "かご", "ログ", "取消", "方法")
+    ng = ("履歴", "かご", "ログ", "延長", "取消", "照会", "候補") if kind == "loan" \
+        else ("履歴", "かご", "ログ", "取消", "方法", "照会", "候補")
     for word in words:  # 具体的な語から順に探す
         for a in soup.find_all("a", href=True):
             text = a.get_text(strip=True)
@@ -342,11 +350,11 @@ def _is_login_page(html: str) -> bool:
             or "ログアウトしています" in html)
 
 
-def _looks_empty(soup: BeautifulSoup) -> bool:
+def _looks_empty(soup: BeautifulSoup, kind: str) -> bool:
     if _is_login_page(str(soup)):
         return False
     text = soup.get_text(" ", strip=True)
-    return any(m in text for m in EMPTY_MARKERS)
+    return any(m in text for m in EMPTY_MARKERS[kind])
 
 
 # ---------- 日付 ----------
