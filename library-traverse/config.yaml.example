@@ -52,3 +52,8 @@ libraries:
   # atsugi:
   #   card_number: "ATSUGI_CARD"
   #   password: "ATSUGI_PASSWORD"
+
+  # 座間市立図書館 (CSP形式のOPAC /opw/OPW/)
+  # zama:
+  #   card_number: "ZAMA_CARD"
+  #   password: "ZAMA_PASSWORD"

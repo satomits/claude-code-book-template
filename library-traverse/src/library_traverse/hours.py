@@ -21,6 +21,7 @@ class LibraryHours:
     day_hours: dict[int, tuple[str, str]] = field(default_factory=dict)  # 曜日別の開館時間 (祝日以外)
     open_on_holiday: bool = False  # 休館曜日・月次休館日が祝日なら開館
     holiday_shift: bool = False    # 月次休館日が祝日なら、直後の平日を休館
+    weekday_holiday_shift: bool = False  # 休館曜日が祝日で開館したら、直後の平日を休館
     date_hours: dict[tuple[int, int], tuple[str, str]] = field(default_factory=dict)  # 日付別の開館時間 (月, 日)
     year_end_close: tuple[int, int] = (12, 29)  # 年末休館開始
     year_start_open: tuple[int, int] = (1, 5)   # 年始開館
@@ -91,6 +92,14 @@ HOURS_DATA: dict[str, LibraryHours] = {
         weekend_open="9:00", weekend_close="19:00",
         closed_monthly=[(1, 3), (3, 0)],  # 第1木曜, 第3月曜
     ),
+    "zama": LibraryHours(
+        weekday_open="9:00", weekday_close="19:00",
+        weekend_open="9:00", weekend_close="17:00",
+        closed_weekdays=[0],           # 月曜休館
+        closed_monthly=[(1, 4)],       # 館内整理日: 原則第1金曜（第2金曜になる月もある）
+        open_on_holiday=True,          # 月曜が祝日なら開館し、
+        weekday_holiday_shift=True,    # 翌平日（通常は火曜）が休館
+    ),
 }
 
 
@@ -122,6 +131,18 @@ def _shifted_closed_day(target: date) -> date | None:
     while _is_weekend_or_holiday(d):
         d += timedelta(days=1)
     return d
+
+
+def _is_shifted_weekday_closure(d: date, hours: LibraryHours) -> bool:
+    """休館曜日が祝日に当たって開館したため、d が振替の休館日になるかどうか。"""
+    if _is_weekend_or_holiday(d):
+        return False
+    p = d - timedelta(days=1)
+    while _is_weekend_or_holiday(p):
+        if p.weekday() in hours.closed_weekdays and jpholiday.is_holiday(p):
+            return True
+        p -= timedelta(days=1)
+    return False
 
 
 def _is_year_end_holiday(d: date, hours: LibraryHours) -> bool:
@@ -162,6 +183,10 @@ def _get_hours_for_date(d: date, hours: LibraryHours) -> str:
 
     # 曜日休館チェック
     if d.weekday() in hours.closed_weekdays and not holiday_open:
+        return "休館"
+
+    # 休館曜日が祝日で開館した場合の振替休館
+    if hours.weekday_holiday_shift and _is_shifted_weekday_closure(d, hours):
         return "休館"
 
     # 月次休館チェック（第n X曜日）
