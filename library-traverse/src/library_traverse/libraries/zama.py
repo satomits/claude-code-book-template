@@ -41,7 +41,7 @@ RESERVATION_MARKERS = ("予約日", "取置", "取り置", "受取", "確保")
 # 一覧ではない（ランキング・新着など）ページやリンクを示す語
 NOT_MINE_WORDS = ("多い", "ランキング", "ベスト", "新着", "おすすめ", "人気")
 
-EMPTY_MARKERS = ("ありません", "0件", "０件", "該当する資料はありません")
+EMPTY_MARKERS = ("ありません", "該当する資料はありません")
 
 
 class ZamaLibrary:
@@ -84,45 +84,49 @@ class ZamaLibrary:
     async def login(self) -> bool:
         page = self._page
         assert page is not None
-        await page.goto(LOGIN_URL)
+        # 利用者ページを開くと、未ログインならログイン認証画面 (OPWUSERCONF.CSP) に切り替わる
+        await page.goto(USERINFO_URL)
         await page.wait_for_load_state("networkidle")
+        if not _is_login_page(await page.content()):
+            await page.goto(LOGIN_URL)
+            await page.wait_for_load_state("networkidle")
+        print(f"[座間] ログイン画面: {await self._diag()}")
 
-        pw = page.locator('input[type="password"]').first
+        # 実測 (2026-12): usercardno / userpasswd / Login(submit)。無ければ汎用の探し方
+        card = page.locator('input[name="usercardno"]').first
+        pw = page.locator('input[name="userpasswd"]').first
+        if not await pw.count():
+            pw = page.locator('input[type="password"]').first
         if not await pw.count():
             raise RuntimeError("ログイン欄が見つかりません | " + await self._diag())
+        if not await card.count():
+            marked = await pw.evaluate(
+                """(pw) => {
+                    const root = pw.form || document;
+                    const cands = [...root.querySelectorAll('input')].filter(el => {
+                        const t = (el.getAttribute('type') || 'text').toLowerCase();
+                        return ['text', 'tel', 'number', 'email', ''].includes(t)
+                            && el.offsetParent !== null && !el.disabled && !el.readOnly;
+                    });
+                    if (!cands.length) return false;
+                    cands[0].setAttribute('data-lt-card', '1');
+                    return true;
+                }"""
+            )
+            if not marked:
+                raise RuntimeError("カード番号欄が見つかりません | " + await self._diag())
+            card = page.locator('input[data-lt-card="1"]')
 
-        # パスワード欄と同じフォームにある、表示中のテキスト系入力欄をカード番号欄とみなす
-        marked = await pw.evaluate(
-            """(pw) => {
-                const root = pw.form || document;
-                const cands = [...root.querySelectorAll('input')].filter(el => {
-                    const t = (el.getAttribute('type') || 'text').toLowerCase();
-                    return ['text', 'tel', 'number', 'email', ''].includes(t)
-                        && el.offsetParent !== null && !el.disabled && !el.readOnly;
-                });
-                if (!cands.length) return false;
-                cands[0].setAttribute('data-lt-card', '1');
-                return true;
-            }"""
-        )
-        if not marked:
-            raise RuntimeError("カード番号欄が見つかりません | " + await self._diag())
-
-        await page.fill('input[data-lt-card="1"]', self.card_number)
+        await card.fill(self.card_number)
         await pw.fill(self.password)
 
-        # 送信ボタン: 「ログイン」と書かれたボタンを優先し、次にフォーム内の submit。無ければ Enter
-        form = 'form:has(input[type="password"]) '
         submit = None
         for sel in (
-            form + 'input[type="submit"][value*="ログイン"]',
-            form + 'input[type="button"][value*="ログイン"]',
-            form + 'button:has-text("ログイン")',
+            'input[name="Login"]',
+            'form:has(input[type="password"]) input[type="submit"][value*="ログイン"]',
             'input[type="submit"][value*="ログイン"]',
-            'input[type="button"][value*="ログイン"]',
             'button:has-text("ログイン")',
-            form + 'input[type="submit"]',
-            form + 'input[type="image"]',
+            'form:has(input[type="password"]) input[type="submit"]',
         ):
             loc = page.locator(sel).first
             if await loc.count() and await loc.is_visible():
@@ -134,24 +138,30 @@ class ZamaLibrary:
                     await submit.click()
                 else:
                     await pw.press("Enter")
-        except Exception:  # noqa: BLE001  (Ajax ログインなど遷移しない場合)
+        except Exception:  # noqa: BLE001  (遷移しない場合)
             pass
         await page.wait_for_load_state("networkidle")
 
         html = await page.content()
-        still_login = await page.locator('input[type="password"]').count()
-        if "ログアウト" not in html and still_login:
+        if _is_login_page(html):
             # 認証失敗。アカウントロックを避けるため例外にせず (=リトライさせず) False を返す
             print(f"[座間] ログイン失敗: {_error_text(html)} | {await self._diag()}")
             return False
 
-        # ログイン後の遷移先が利用者情報でなければ移動する
+        # ログイン後の遷移先が利用者ページでなければ「貸出・予約照会」へ
         if "OPWUSERINFO" not in page.url.upper():
-            await page.goto(USERINFO_URL)
+            link = page.locator('a:has-text("貸出・予約照会")').first
+            if await link.count():
+                await link.click()
+            else:
+                await page.goto(USERINFO_URL)
             await page.wait_for_load_state("networkidle")
         self._userinfo_html = await page.content()
         self._userinfo_url = page.url
         print(f"[座間] ログイン後: {_diag_soup(BeautifulSoup(self._userinfo_html, 'html.parser'), page.url)}")
+        if _is_login_page(self._userinfo_html):
+            raise RuntimeError("ログイン後に利用者ページを開けません | " + _diag_soup(
+                BeautifulSoup(self._userinfo_html, "html.parser"), page.url))
         return True
 
     # ---------- 一覧取得 ----------
@@ -320,12 +330,21 @@ def _near_not_mine(table: Tag) -> bool:
     if table.caption:
         texts.append(table.caption.get_text(strip=True))
     prev = table.find_previous(["h1", "h2", "h3", "h4", "h5", "caption", "legend"])
-    if prev:
+    # 見出しとこの表の間に別の表があれば、その見出しはこの表のものではない
+    if prev and prev.find_next("table") is table:
         texts.append(prev.get_text(strip=True))
     return any(w in t for t in texts for w in NOT_MINE_WORDS)
 
 
+def _is_login_page(html: str) -> bool:
+    """ログイン認証画面（未ログイン）かどうか。「ログアウトしています」の文言にも注意。"""
+    return ('name="userpasswd"' in html or 'type="password"' in html
+            or "ログアウトしています" in html)
+
+
 def _looks_empty(soup: BeautifulSoup) -> bool:
+    if _is_login_page(str(soup)):
+        return False
     text = soup.get_text(" ", strip=True)
     return any(m in text for m in EMPTY_MARKERS)
 
