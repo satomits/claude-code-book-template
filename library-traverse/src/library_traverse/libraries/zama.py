@@ -35,7 +35,11 @@ STATUS_KEYS = ("状態", "状況")
 POSITION_KEYS = ("順位",)
 UNTIL_KEYS = ("取置", "取り置", "期限", "確保")
 PICKUP_KEYS = ("受取",)
-RESERVATION_MARKERS = ("順位", "予約日", "取置", "取り置", "受取", "確保")
+# 「順位」「状態」だけでは「予約の多い資料」ランキング（順位・在架状態の列がある）と区別できないため、
+# 利用者自身の予約一覧にしか無い列を必須にする
+RESERVATION_MARKERS = ("予約日", "取置", "取り置", "受取", "確保")
+# 一覧ではない（ランキング・新着など）ページやリンクを示す語
+NOT_MINE_WORDS = ("多い", "ランキング", "ベスト", "新着", "おすすめ", "人気")
 
 EMPTY_MARKERS = ("ありません", "0件", "０件", "該当する資料はありません")
 
@@ -147,6 +151,7 @@ class ZamaLibrary:
             await page.wait_for_load_state("networkidle")
         self._userinfo_html = await page.content()
         self._userinfo_url = page.url
+        print(f"[座間] ログイン後: {_diag_soup(BeautifulSoup(self._userinfo_html, 'html.parser'), page.url)}")
         return True
 
     # ---------- 一覧取得 ----------
@@ -200,6 +205,7 @@ class ZamaLibrary:
             await page.wait_for_load_state("networkidle")
             html = await page.content()
             soup2 = BeautifulSoup(html, "html.parser")
+            print(f"[座間] {_KIND_JA[kind]}一覧ページ: {_diag_soup(soup2, page.url)}")
             tables = _find_tables(soup2, kind)
             if tables:
                 return [row for t in tables for row in t]
@@ -260,6 +266,8 @@ def _find_tables(soup: BeautifulSoup, kind: str) -> list[list[dict[str, str]]]:
         is_resv = not is_loan and any(k in joined for k in RESERVATION_MARKERS)
         if (kind == "loan" and not is_loan) or (kind == "reservation" and not is_resv):
             continue
+        if _near_not_mine(table):
+            continue
         rows: list[dict[str, str]] = []
         for tr in trs[head_idx + 1:]:
             vals = _cells(tr)
@@ -296,12 +304,25 @@ def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> str | 
     for word in words:  # 具体的な語から順に探す
         for a in soup.find_all("a", href=True):
             text = a.get_text(strip=True)
-            if word in text and len(text) <= 20 and not any(x in text for x in ng):
+            if (word in text and len(text) <= 20 and not any(x in text for x in ng)
+                    and not any(x in text for x in NOT_MINE_WORDS)
+                    and "BEST" not in a["href"].upper() and "NEWBOOK" not in a["href"].upper()):
                 href = a["href"]
                 if href.startswith(("javascript:", "#")):
                     continue
                 return href
     return None
+
+
+def _near_not_mine(table: Tag) -> bool:
+    """テーブルの見出し（caption・直前の見出し要素）がランキングなどを示すか。"""
+    texts = []
+    if table.caption:
+        texts.append(table.caption.get_text(strip=True))
+    prev = table.find_previous(["h1", "h2", "h3", "h4", "h5", "caption", "legend"])
+    if prev:
+        texts.append(prev.get_text(strip=True))
+    return any(w in t for t in texts for w in NOT_MINE_WORDS)
 
 
 def _looks_empty(soup: BeautifulSoup) -> bool:
