@@ -28,9 +28,13 @@ class ReservationItem:
     position: int | None = None   # 予約順位
     available_until: date | None = None  # 取置期限
     pickup_location: str = ""     # 受取館
+    available_until_estimated: bool = False  # 取置期限が利用案内からの推定値か
 
     def available_until_str(self) -> str:
-        return self.available_until.strftime("%Y/%m/%d") if self.available_until else ""
+        if not self.available_until:
+            return ""
+        s = self.available_until.strftime("%Y/%m/%d")
+        return s + "頃(推定)" if self.available_until_estimated else s
 
 
 @dataclass

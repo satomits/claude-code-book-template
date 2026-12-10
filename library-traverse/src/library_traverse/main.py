@@ -59,7 +59,8 @@ async def fetch_library(lib_id: str, creds: dict[str, str], detail: bool = False
     return result
 
 
-async def main_async(config_path: Path | None = None, detail: bool = False) -> list[LibraryResult]:
+async def main_async(config_path: Path | None = None, detail: bool = False,
+                     state_path: Path | None = None) -> list[LibraryResult]:
     try:
         libraries = load_config(config_path)
     except FileNotFoundError as e:
@@ -99,6 +100,10 @@ async def main_async(config_path: Path | None = None, detail: bool = False) -> l
         ]
         await enrich_authors_via_ndl(all_items)
 
+    from .pickup import apply_pickup_estimates, sort_items
+    apply_pickup_estimates(results, state_path or Path("pickup_state.json"))
+    sort_items(results)
+
     print_results(results)
     print_summary(results)
     return results
@@ -129,6 +134,7 @@ def run() -> None:
     html_path: Path | None = None
     config_path: Path | None = None
     detail = False
+    state_path: Path | None = None
 
     i = 0
     while i < len(args):
@@ -140,11 +146,14 @@ def run() -> None:
             html_path = Path(args[i] if i < len(args) else "library_status.html")
         elif args[i] == "--detail":
             detail = True
+        elif args[i] == "--state":
+            i += 1
+            state_path = Path(args[i])
         else:
             config_path = Path(args[i])
         i += 1
 
-    results = anyio.run(main_async, config_path, detail)
+    results = anyio.run(main_async, config_path, detail, state_path)
 
     if pdf_path is not None and results:
         anyio.run(save_as_pdf, results, pdf_path)
