@@ -42,6 +42,14 @@ READY_WORDS = ("取置", "用意でき", "受取可", "割当済", "準備完了
 NOT_READY_WORDS = ("回送", "準備中", "移送", "輸送")
 
 
+IN_TRANSIT_WORDS = ("回送", "移送", "輸送", "配送")
+
+
+def is_in_transit(status: str) -> bool:
+    """受取館へ送られている途中（もうすぐ受け取れる。待ち順位0位相当）。"""
+    return any(w in status for w in IN_TRANSIT_WORDS)
+
+
 def is_ready(status: str) -> bool:
     return any(w in status for w in READY_WORDS) and not any(w in status for w in NOT_READY_WORDS)
 
@@ -110,13 +118,14 @@ _FAR = date.max
 def sort_items(results: list[LibraryResult]) -> None:
     """
     貸出: 返却期限の早い順（不明は最後）。
-    予約: 受取可能なものを取置期限の早い順に先頭へ、続いて待ち順位の小さい順（順位不明は最後）。
+    予約: 受取可能なものを取置期限の早い順に先頭へ、続いて回送中（0位相当）、
+          続いて待ち順位の小さい順（順位不明は最後）。
     """
     for r in results:
         r.loans.sort(key=lambda x: (x.due_date is None, x.due_date or _FAR))
         r.reservations.sort(key=lambda x: (
             0 if is_ready(x.status) else 1,
             x.available_until or _FAR,
-            x.position is None,
-            x.position if x.position is not None else 0,
+            x.position is None and not is_in_transit(x.status),
+            0 if is_in_transit(x.status) else (x.position if x.position is not None else 0),
         ))
