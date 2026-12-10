@@ -183,7 +183,7 @@ def generate_html(results: list[LibraryResult]) -> str:
                     status = f'<span class="badge badge-status">{escape(res.status)}</span>' if res.status else ""
                     pos = f'<span class="badge badge-position">{res.position}位</span>' if res.position else ""
                     avail = (
-                        f'<span>取置期限 {res.available_until.strftime("%Y/%m/%d")}</span>'
+                        f'<span>取置期限 {escape(res.available_until_str())}</span>'
                         if res.available_until else ""
                     )
                     parts.append(

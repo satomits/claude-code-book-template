@@ -44,10 +44,25 @@ jobs:
           CONFIG: ${{ secrets.CONFIG_YAML }}
         run: echo "$CONFIG" > config.yaml
 
+      # 取置期限の推定に使う「取置になった日」の記録を前回の実行から引き継ぐ
+      - name: Restore pickup state
+        uses: actions/cache/restore@v4
+        with:
+          path: library-traverse/pickup_state.json
+          key: pickup-state-${{ github.run_id }}
+          restore-keys: pickup-state-
+
       - name: Run library check
         working-directory: library-traverse
-        run: uv run library-traverse --detail --html _site/index.html
+        run: uv run library-traverse --detail --html _site/index.html --state pickup_state.json
         continue-on-error: true
+
+      - name: Save pickup state
+        if: always() && hashFiles('library-traverse/pickup_state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: library-traverse/pickup_state.json
+          key: pickup-state-${{ github.run_id }}
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
