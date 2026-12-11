@@ -26,8 +26,6 @@ class NecLicsSaasScraper:
     """NEC LiCS-Re for SaaS 系スクレイパー (Playwright 使用)"""
 
     name: str = ""
-    # 書名だけで探す NDL は同名の別の本の著者を拾うことがあるので、図書館の詳細ページを先に見る
-    prefer_detail_authors = True
 
     def __init__(self, base_url: str, card_number: str, password: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -103,20 +101,37 @@ class NecLicsSaasScraper:
         return items
 
     async def enrich_authors(self, loans: list, reservations: list) -> None:
-        """予約の詳細ページから著者名を補完する。
-        search_detail(biblid) を JS 評価して searchdetail.do に遷移し、著者を取得後に戻る。
-        貸出ページにはリンクがないため貸出著者は取得できない。
+        """書名リンクの詳細ページから著者名を補完する。
+        search_detail(biblid) を JS 評価して searchdetail.do に遷移し、著者を取得後に一覧へ戻る。
+        予約は予約一覧(type=3)、貸出は貸出一覧(type=2)の書名リンクを使う。
         """
-        biblids = [b for b in self._res_detail_urls if b and b.isdigit()]
-        if not biblids:
+        await self._enrich_from_list(reservations, "/webopac/userlist.do?type=3&page=1",
+                                     self._res_detail_urls)
+        if any(not item.author for item in loans):
+            # ポータルの貸出表にはリンクが無いので、貸出一覧の書名リンクから biblid を拾う
+            page = self._page
+            assert page is not None
+            await page.goto(self._url("/webopac/userlist.do?type=2&page=1"))
+            await page.wait_for_load_state("networkidle")
+            soup = BeautifulSoup(await page.content(), "html.parser")
+            ids: dict[str, str] = {}
+            for a in soup.find_all("a", href=re.compile(r"search_detail\(")):
+                m = re.search(r"search_detail\('(\d+)'", a["href"])
+                if m:
+                    ids.setdefault(a.get_text(strip=True), m.group(1))
+            biblids = [ids.get(item.title, "") for item in loans]
+            await self._enrich_from_list(loans, "/webopac/userlist.do?type=2&page=1", biblids)
+
+    async def _enrich_from_list(self, items: list, list_path: str, biblids: list[str]) -> None:
+        if not any(b and b.isdigit() for b in biblids):
             return
         page = self._page
         assert page is not None
-        # search_detail() が定義されている予約一覧ページへ移動
-        await page.goto(self._url("/webopac/userlist.do?type=3&page=1"))
+        # search_detail() が定義されている一覧ページへ移動
+        await page.goto(self._url(list_path))
         await page.wait_for_load_state("networkidle")
 
-        for item, biblid in zip(reservations, self._res_detail_urls):
+        for item, biblid in zip(items, biblids):
             if not biblid or not biblid.isdigit() or item.author:
                 continue
             try:
@@ -126,15 +141,14 @@ class NecLicsSaasScraper:
                 await page.wait_for_load_state("networkidle")
                 soup = _checked(BeautifulSoup(await page.content(), "html.parser"))
                 item.author = _parse_author_from_searchdetail(soup)
-                await page.goto(self._url("/webopac/userlist.do?type=3&page=1"))
+            except Exception:
+                pass
+            # 成功しても失敗しても一覧に戻って続行
+            try:
+                await page.goto(self._url(list_path))
                 await page.wait_for_load_state("networkidle")
             except Exception:
-                # 失敗したら予約一覧に戻って続行
-                try:
-                    await page.goto(self._url("/webopac/userlist.do?type=3&page=1"))
-                    await page.wait_for_load_state("networkidle")
-                except Exception:
-                    pass
+                pass
 
     async def logout(self) -> None:
         if self._page:

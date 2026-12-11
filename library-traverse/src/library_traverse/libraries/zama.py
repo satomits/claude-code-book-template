@@ -68,6 +68,7 @@ class ZamaLibrary:
         self._page: Page | None = None
         self._userinfo_html: str = ""
         self._userinfo_url: str = ""
+        self._title_links: dict[str, str] = {}
 
     async def __aenter__(self) -> "ZamaLibrary":
         self._playwright = await async_playwright().start()
@@ -218,6 +219,7 @@ class ZamaLibrary:
         soup = BeautifulSoup(self._userinfo_html, "html.parser")
         tables = _find_tables(soup, kind)
         if tables:
+            self._remember_title_links(soup, self._userinfo_url)
             return [row for t in tables for row in t]
 
         if _looks_empty(soup, kind):
@@ -232,6 +234,7 @@ class ZamaLibrary:
             print(f"[座間] {_KIND_JA[kind]}一覧ページ: {_diag_soup(soup2, page.url)}")
             tables = _find_tables(soup2, kind)
             if tables:
+                self._remember_title_links(soup2, page.url)
                 return [row for t in tables for row in t]
             if _looks_empty(soup2, kind):
                 return []
@@ -243,8 +246,28 @@ class ZamaLibrary:
             f"{_KIND_JA[kind]}一覧が見つかりません | " + _diag_soup(soup, self._userinfo_url)
         )
 
+    def _remember_title_links(self, soup: BeautifulSoup, base_url: str) -> None:
+        """一覧の書名リンク（書誌詳細 OPWSRCHTYPE.CSP）を {書名: 絶対URL} で覚えておく。"""
+        for a in soup.find_all("a", href=re.compile(r"OPWSRCHTYPE\.CSP")):
+            self._title_links.setdefault(a.get_text(strip=True), urljoin(base_url, a["href"]))
+
     async def enrich_authors(self, loans: list, reservations: list) -> None:
-        pass
+        """書名リンクの書誌詳細ページから著者名を補完する。"""
+        page = self._page
+        assert page is not None
+        for item in (*loans, *reservations):
+            if item.author:
+                continue
+            url = self._title_links.get(item.title) or next(
+                (u for t, u in self._title_links.items() if t.startswith(item.title)), "")
+            if not url:
+                continue
+            try:
+                await page.goto(url)
+                await page.wait_for_load_state("networkidle")
+                item.author = _parse_author_from_detail(BeautifulSoup(await page.content(), "html.parser"))
+            except Exception:  # noqa: BLE001
+                pass
 
     async def logout(self) -> None:
         if self._page:
@@ -309,6 +332,16 @@ def _pick(row: dict[str, str], keys: tuple[str, ...], exclude: tuple[str, ...] =
     for h, v in row.items():
         if any(k in h for k in keys) and not any(x in h for x in exclude):
             return v
+    return ""
+
+
+def _parse_author_from_detail(soup: BeautifulSoup) -> str:
+    """書誌詳細の <th>著者</th><td>マイケル・ロング／著 ﾛﾝｸﾞ,ﾏｲｹﾙ ...</td> → 'マイケル・ロング'"""
+    for th in soup.find_all("th"):
+        if th.get_text(strip=True) == "著者":
+            td = th.find_next_sibling("td")
+            if td:
+                return td.get_text(" ", strip=True).split("／")[0].strip().replace("\u3000", " ")
     return ""
 
 

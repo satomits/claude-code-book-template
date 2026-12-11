@@ -32,20 +32,19 @@ async def _try_fetch(scraper, result: LibraryResult, detail: bool = False) -> Li
 
 
 async def _enrich_authors(scraper, result: LibraryResult) -> None:
-    """著者名を補完する。NDL APIで取れなかった本だけ、図書館の詳細ページから取る。
-    prefer_detail_authors の図書館は詳細ページを先に見て、残りを NDL で補う。
+    """著者名を補完する。一覧に無い本は図書館の詳細ページから取り、それでも取れない本だけ NDL API で補う。
+    （NDL は書名だけで探すため、同じ書名の別の本の著者を拾うことがある）
     """
     items = [*result.loans, *result.reservations]
-    prefer_detail = getattr(scraper, "prefer_detail_authors", False)
-    if not prefer_detail:
-        await enrich_authors_via_ndl(items)
     if not all(item.author for item in items):
         try:
             await scraper.enrich_authors(result.loans, result.reservations)
         except Exception as e:  # noqa: BLE001
             console.print(f"[yellow]⚠ {result.library_name}: 詳細ページからの著者取得に失敗 ({str(e)[:60]})[/yellow]")
-    if prefer_detail:
-        await enrich_authors_via_ndl(items)
+    missing = [item for item in items if not item.author]
+    if missing:
+        console.print(f"[dim]{result.library_name}: NDL APIで著者名を補完 {len(missing)}件[/dim]")
+        await enrich_authors_via_ndl(missing)
 
 
 async def fetch_library(lib_id: str, creds: dict[str, str], detail: bool = False) -> LibraryResult:
