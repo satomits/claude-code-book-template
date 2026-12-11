@@ -26,6 +26,8 @@ class NecLicsSaasScraper:
     """NEC LiCS-Re for SaaS 系スクレイパー (Playwright 使用)"""
 
     name: str = ""
+    # 書名だけで探す NDL は同名の別の本の著者を拾うことがあるので、図書館の詳細ページを先に見る
+    prefer_detail_authors = True
 
     def __init__(self, base_url: str, card_number: str, password: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -118,11 +120,13 @@ class NecLicsSaasScraper:
             if not biblid or not biblid.isdigit() or item.author:
                 continue
             try:
-                await page.evaluate(f"search_detail('{biblid}')")
+                # search_detail() は画面遷移するので、遷移し終わるのを待ってから読む
+                async with page.expect_navigation():
+                    await page.evaluate(f"search_detail('{biblid}')")
                 await page.wait_for_load_state("networkidle")
                 soup = _checked(BeautifulSoup(await page.content(), "html.parser"))
                 item.author = _parse_author_from_searchdetail(soup)
-                await page.go_back()
+                await page.goto(self._url("/webopac/userlist.do?type=3&page=1"))
                 await page.wait_for_load_state("networkidle")
             except Exception:
                 # 失敗したら予約一覧に戻って続行
