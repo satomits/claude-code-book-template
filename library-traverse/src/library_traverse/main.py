@@ -14,7 +14,7 @@ from .ndl import enrich_authors_via_ndl
 MAX_RETRIES = 2
 
 
-async def _try_fetch(scraper, result: LibraryResult) -> LibraryResult:
+async def _try_fetch(scraper, result: LibraryResult, detail: bool = False) -> LibraryResult:
     """1回分の取得を試行する。"""
     async with scraper:
         logged_in = await scraper.login()
@@ -24,9 +24,23 @@ async def _try_fetch(scraper, result: LibraryResult) -> LibraryResult:
 
         result.loans = await scraper.get_loans()
         result.reservations = await scraper.get_reservations()
+        if detail:
+            await _enrich_authors(scraper, result)
         await scraper.logout()
     result.error = None
     return result
+
+
+async def _enrich_authors(scraper, result: LibraryResult) -> None:
+    """著者名を補完する。NDL APIで取れなかった本だけ、図書館の詳細ページから取る。"""
+    items = [*result.loans, *result.reservations]
+    await enrich_authors_via_ndl(items)
+    if all(item.author for item in items):
+        return
+    try:
+        await scraper.enrich_authors(result.loans, result.reservations)
+    except Exception as e:  # noqa: BLE001
+        console.print(f"[yellow]⚠ {result.library_name}: 詳細ページからの著者取得に失敗 ({str(e)[:60]})[/yellow]")
 
 
 async def fetch_library(lib_id: str, creds: dict[str, str], detail: bool = False) -> LibraryResult:
@@ -46,7 +60,7 @@ async def fetch_library(lib_id: str, creds: dict[str, str], detail: bool = False
     last_error: str = ""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            return await _try_fetch(scraper_cls(**creds), result)
+            return await _try_fetch(scraper_cls(**creds), result, detail)
         except Exception as e:  # noqa: BLE001
             last_error = str(e) or repr(e)
             if attempt < MAX_RETRIES:
@@ -90,15 +104,6 @@ async def main_async(config_path: Path | None = None, detail: bool = False,
             tg.start_soon(_fetch, lib_id, creds)
 
     results = [result_slots[lib_id] for lib_id in libraries if result_slots[lib_id] is not None]  # type: ignore[misc]
-
-    if detail:
-        console.print("[bold]NDL APIで著者名を補完中...[/bold]")
-        all_items = [
-            item
-            for r in results
-            for item in (*r.loans, *r.reservations)
-        ]
-        await enrich_authors_via_ndl(all_items)
 
     from .pickup import apply_pickup_estimates, sort_items
     apply_pickup_estimates(results, state_path or Path("pickup_state.json"))

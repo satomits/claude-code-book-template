@@ -17,6 +17,8 @@ _NDL_SRU = "https://ndlsearch.ndl.go.jp/api/sru"
 # 一度に大量に送ると 429 (Too Many Requests) で断られるため、同時接続数を絞って再試行する
 _MAX_CONCURRENCY = 2
 _MAX_ATTEMPTS = 4
+# 図書館ごとに並列で呼ばれるので、同時接続数の上限は全体で共有する
+_sem: asyncio.Semaphore | None = None
 _SRW_NS = "http://www.loc.gov/zing/srw/"
 
 # CDや演奏記録と判定するキーワード（creatorに含まれる場合はスキップ）
@@ -237,7 +239,10 @@ async def enrich_authors_via_ndl(
     if not targets:
         return
 
-    sem = asyncio.Semaphore(_MAX_CONCURRENCY)
+    global _sem
+    if _sem is None:
+        _sem = asyncio.Semaphore(_MAX_CONCURRENCY)
+    sem = _sem
     async with httpx.AsyncClient(http2=True) as client:
         authors = await asyncio.gather(
             *[_fetch_author(client, item.title, sem) for item in targets]
