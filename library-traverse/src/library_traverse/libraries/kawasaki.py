@@ -75,7 +75,9 @@ class KawasakiLibrary(LibraryScraper):
         resp = await self.client.get(f"{BASE_URL}/reservelist")
         soup = self.parse(resp.text)
         items, urls = _parse_reservations(soup)
-        self._res_detail_urls = urls
+        # アイコン表示の表紙にはリンクが無いので、一覧にある書名のリンク（reservedetail）を使う
+        title_urls = _reserve_detail_urls(soup)
+        self._res_detail_urls = [title_urls.get(item.title) or url for item, url in zip(items, urls)]
         return items
 
     async def enrich_authors(self, loans: list, reservations: list) -> None:
@@ -197,14 +199,27 @@ def _parse_reservations(soup: BeautifulSoup) -> tuple[list[ReservationItem], lis
     return items, urls
 
 
+def _reserve_detail_urls(soup: BeautifulSoup) -> dict[str, str]:
+    """予約一覧の書名リンク（reservedetail）を {書名: 絶対URL} で返す。"""
+    urls: dict[str, str] = {}
+    for a in soup.find_all("a", href=re.compile(r"reservedetail\?")):
+        urls.setdefault(a.get_text(strip=True), urljoin(BASE_URL + "/", a["href"]))
+    return urls
+
+
+def _clean_author(text: str) -> str:
+    """「小松 成美／コマツ,ナルミ」「小松 成美／著」→「小松 成美」"""
+    return text.split("／")[0].strip()
+
+
 def _parse_author_from_detail(soup: BeautifulSoup) -> str:
     """詳細ページの HTML から著者名を抽出する。"""
-    # パターン1: <dl><dt>著者...</dt><dd>値</dd></dl>
+    # パターン1: <dl><dt>著者...</dt><dd>値</dd></dl>（「基本情報」タブ）
     for dl in soup.find_all("dl"):
         dt = dl.find("dt")
         dd = dl.find("dd")
         if dt and dd and "著者" in dt.get_text():
-            text = dd.get_text(strip=True)
+            text = _clean_author(dd.get_text(strip=True))
             if text:
                 return text
     # パターン2: <tr><th>著者...</th><td>値</td></tr>
@@ -212,7 +227,7 @@ def _parse_author_from_detail(soup: BeautifulSoup) -> str:
         th = tr.find("th")
         td = tr.find("td")
         if th and td and "著者" in th.get_text():
-            text = td.get_text(strip=True)
+            text = _clean_author(td.get_text(strip=True))
             if text:
                 return text
     return ""
