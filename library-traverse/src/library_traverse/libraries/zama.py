@@ -35,6 +35,8 @@ STATUS_KEYS = ("状態", "状況")
 POSITION_KEYS = ("順位",)
 UNTIL_KEYS = ("取置", "取り置", "期限", "確保")
 PICKUP_KEYS = ("受取",)
+# 状態欄の文言のうち表示しないもの（「予約解除可能」は順番待ちの意味だが、受取可能と紛らわしい）
+HIDDEN_STATUSES = ("予約解除可能",)
 # 「順位」「状態」だけでは「予約の多い資料」ランキング（順位・在架状態の列がある）と区別できないため、
 # 利用者自身の予約一覧にしか無い列を必須にする
 RESERVATION_MARKERS = ("予約日", "取置", "取り置", "受取", "確保")
@@ -46,6 +48,11 @@ EMPTY_MARKERS = {
     "loan": ("貸出データはありません", "貸出中の資料はありません"),
     "reservation": ("予約データはありません", "予約中の資料はありません"),
 }
+
+
+def _status(row: dict[str, str]) -> str:
+    status = _pick(row, STATUS_KEYS)
+    return "" if status in HIDDEN_STATUSES else status
 
 
 class ZamaLibrary:
@@ -196,7 +203,7 @@ class ZamaLibrary:
             items.append(ReservationItem(
                 title=title,
                 author=author,
-                status=_pick(r, STATUS_KEYS),
+                status=_status(r),
                 position=int(m.group()) if m else None,
                 available_until=_parse_date(_pick(r, UNTIL_KEYS, exclude=("予約日",))),
                 pickup_location=_pick(r, PICKUP_KEYS),
