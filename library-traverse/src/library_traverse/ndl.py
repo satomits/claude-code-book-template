@@ -14,6 +14,9 @@ import httpx
 from .models import LoanItem, ReservationItem
 
 _NDL_SRU = "https://ndlsearch.ndl.go.jp/api/sru"
+# 一度に大量に送ると 429 (Too Many Requests) で断られるため、同時接続数を絞って再試行する
+_MAX_CONCURRENCY = 2
+_MAX_ATTEMPTS = 4
 _SRW_NS = "http://www.loc.gov/zing/srw/"
 
 # CDや演奏記録と判定するキーワード（creatorに含まれる場合はスキップ）
@@ -69,25 +72,45 @@ def _query_title(title: str, max_len: int = 20) -> str:
     return title[:max_len]
 
 
-async def _fetch_author(client: httpx.AsyncClient, title: str) -> str:
-    """NDL SRU APIでタイトルから著者名を取得する。見つからない場合は空文字。"""
-    try:
-        normalized = _normalize_title(title)
-        query = _strip_symbols(_query_title(normalized))
-        resp = await client.get(
-            _NDL_SRU,
-            params={
-                "operation": "searchRetrieve",
-                "query": f'title="{query}"',
-                "maximumRecords": "20",
-                "recordSchema": "dcndl",
-            },
-            timeout=10.0,
-        )
-        resp.raise_for_status()
-        return _extract_author(resp.text, normalized, query)
-    except Exception:
-        return ""
+async def _fetch_author(client: httpx.AsyncClient, title: str,
+                        sem: asyncio.Semaphore | None = None) -> str:
+    """NDL SRU APIでタイトルから著者名を取得する。見つからない場合は空文字。
+
+    429・5xx・タイムアウトのときは間隔をあけて再試行する。
+    """
+    normalized = _normalize_title(title)
+    query = _strip_symbols(_query_title(normalized))
+    sem = sem or asyncio.Semaphore(1)
+    for attempt in range(_MAX_ATTEMPTS):
+        wait = 2.0 * 2 ** attempt
+        try:
+            async with sem:
+                resp = await client.get(
+                    _NDL_SRU,
+                    params={
+                        "operation": "searchRetrieve",
+                        "query": f'title="{query}"',
+                        "maximumRecords": "20",
+                        "recordSchema": "dcndl",
+                    },
+                    timeout=20.0,
+                )
+            if resp.status_code == 429 or resp.status_code >= 500:
+                retry_after = resp.headers.get("Retry-After", "")
+                if retry_after.isdigit():
+                    wait = max(wait, float(retry_after))
+                raise httpx.HTTPStatusError("retry", request=resp.request, response=resp)
+            resp.raise_for_status()
+            return _extract_author(resp.text, normalized, query)
+        except (httpx.HTTPStatusError, httpx.TransportError) as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code != 429 \
+                    and e.response.status_code < 500:
+                return ""
+            if attempt + 1 < _MAX_ATTEMPTS:
+                await asyncio.sleep(wait)
+        except Exception:
+            return ""
+    return ""
 
 
 def _is_music_record(creators: list[str]) -> bool:
@@ -197,7 +220,7 @@ def _clean_creator(raw: str) -> str:
     # 全角スペースを半角に統一してから処理
     raw = raw.replace("\u3000", " ")
     # 役割語（「著」「原作」「編」「訳」など）を除去（空白区切り・スラッシュ・角括弧形式）
-    for sep in [" 著", " 原作", " 編", " 訳", " 監修", " 著者", "/著", "／著", " [著]", " [編]", " [訳]"]:
+    for sep in [" 著", " 原作", " 編", " 訳", " 監修", " 語り", " 著者", "/著", "／著", " [著]", " [編]", " [訳]"]:
         if sep in raw:
             raw = raw.split(sep)[0]
     # 生没年 "name, XXXX-" 形式を除去
@@ -214,9 +237,10 @@ async def enrich_authors_via_ndl(
     if not targets:
         return
 
+    sem = asyncio.Semaphore(_MAX_CONCURRENCY)
     async with httpx.AsyncClient(http2=True) as client:
         authors = await asyncio.gather(
-            *[_fetch_author(client, item.title) for item in targets]
+            *[_fetch_author(client, item.title, sem) for item in targets]
         )
 
     for item, author in zip(targets, authors):
