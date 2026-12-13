@@ -33,12 +33,15 @@ PICKUP_RULES: dict[str, PickupRule] = {
     "hadano": PickupRule(7, note="連絡後7日間"),
     # 「電話連絡もしくはメール発信日の翌日から７日間（休館日を除く）」
     "yamato": PickupRule(7, open_days_only=True, note="連絡の翌日から7日間（休館日を除く）"),
+    # 「予約確保日または連絡（着信）のあった日より、１週間以内に取りに来てください」
+    # （予約確保日は利用者のページに出る）
+    "zama": PickupRule(7, note="予約確保日から1週間"),
 }
 # 利用案内で取置期間を確認できなかった館の仮の値
 DEFAULT_RULE = PickupRule(7, note="仮に7日間")
 
 # 「受け取れる状態」を示す語と、まだ受け取れない状態の語
-READY_WORDS = ("取置", "用意でき", "受取可", "割当済", "準備完了", "準備ができ", "到着", "確保")
+READY_WORDS = ("取置", "用意でき", "受取可", "割当済", "準備完了", "準備ができ", "準備でき", "到着", "確保")
 NOT_READY_WORDS = ("回送", "準備中", "移送", "輸送")
 
 
@@ -93,7 +96,8 @@ def apply_pickup_estimates(results: list[LibraryResult], state_path: Path,
             if not is_ready(item.status):
                 continue
             k = _key(item)
-            first = seen.get(k) or today.isoformat()
+            # OPAC に確保日が出る館はそれを使い、出ない館は初めて取置状態を見た日を使う
+            first = item.ready_on.isoformat() if item.ready_on else (seen.get(k) or today.isoformat())
             kept[k] = first
             if item.available_until is None:
                 try:
@@ -101,7 +105,8 @@ def apply_pickup_estimates(results: list[LibraryResult], state_path: Path,
                 except ValueError:
                     ready_on = today
                 item.available_until = estimate_deadline(r.library_id, ready_on)
-                item.available_until_estimated = True
+                # 確保日が分かっていて、取置期間を利用案内で確認できた館は推定ではなく計算値
+                item.available_until_estimated = not (item.ready_on and r.library_id in PICKUP_RULES)
         if kept:
             new_state[r.library_id] = kept
 

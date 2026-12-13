@@ -29,6 +29,7 @@ class ReservationItem:
     available_until: date | None = None  # 取置期限
     pickup_location: str = ""     # 受取館
     available_until_estimated: bool = False  # 取置期限が利用案内からの推定値か
+    ready_on: date | None = None  # 取置（予約確保）になった日。OPAC に出る館だけ
 
     def available_until_str(self) -> str:
         if not self.available_until:

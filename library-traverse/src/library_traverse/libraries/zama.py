@@ -33,7 +33,9 @@ AUTHOR_KEYS = ("著者",)
 DUE_KEYS = ("返却",)
 STATUS_KEYS = ("状態", "状況")
 POSITION_KEYS = ("順位",)
-UNTIL_KEYS = ("取置", "取り置", "期限", "確保")
+UNTIL_KEYS = ("取置期限", "取り置き期限", "取置", "取り置", "期限")
+# 「予約確保日」は用意できた日で、取置期限ではない（実測 2026-12: No./状況/順位/タイトル/予約確保日/予約繰下期間/受取館/連絡方法）
+READY_ON_KEYS = ("確保日",)
 PICKUP_KEYS = ("受取",)
 # 状態欄の文言のうち表示しないもの（「予約解除可能」は順番待ちの意味だが、受取可能と紛らわしい）
 HIDDEN_STATUSES = ("予約解除可能",)
@@ -206,7 +208,8 @@ class ZamaLibrary:
                 author=author,
                 status=_status(r),
                 position=int(m.group()) if m else None,
-                available_until=_parse_date(_pick(r, UNTIL_KEYS, exclude=("予約日",))),
+                available_until=_parse_date(_pick(r, UNTIL_KEYS, exclude=("予約日", "確保日", "繰下"))),
+                ready_on=_parse_date(_pick(r, READY_ON_KEYS)),
                 pickup_location=_pick(r, PICKUP_KEYS),
             ))
         return items
