@@ -228,9 +228,21 @@ class ZamaLibrary:
         if _looks_empty(soup, kind):
             return []
 
-        href = _find_link(soup, link_words, kind)
-        if href:
-            await page.goto(urljoin(self._userinfo_url, href))
+        link = _find_link(soup, link_words, kind)
+        if link:
+            href, text = link
+            if href.startswith("javascript:"):
+                # 「貸出一覧へN」などは javascript: リンクなので、利用者のページでクリックして開く
+                if page.url != self._userinfo_url:
+                    await page.goto(self._userinfo_url)
+                    await page.wait_for_load_state("networkidle")
+                try:
+                    async with page.expect_navigation(timeout=30000):
+                        await page.get_by_text(text, exact=True).first.click()
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                await page.goto(urljoin(self._userinfo_url, href))
             await page.wait_for_load_state("networkidle")
             html = await page.content()
             soup2 = BeautifulSoup(html, "html.parser")
@@ -241,10 +253,18 @@ class ZamaLibrary:
                 return [row for t in tables for row in t]
             if _looks_empty(soup2, kind):
                 return []
+            summary = _summary_rows(soup, kind)
+            if summary:
+                print(f"[座間] {_KIND_JA[kind]}一覧ページを読み取れないため、利用者のページの表を使います（期限なし）")
+                return summary
             raise RuntimeError(f"{_KIND_JA[kind]}一覧を読み取れません | " + _diag_soup(soup2, page.url))
 
         if _looks_empty(soup, kind):
             return []
+        summary = _summary_rows(soup, kind)
+        if summary:
+            print(f"[座間] {_KIND_JA[kind]}一覧へのリンクがないため、利用者のページの表を使います（期限なし）")
+            return summary
         raise RuntimeError(
             f"{_KIND_JA[kind]}一覧が見つかりません | " + _diag_soup(soup, self._userinfo_url)
         )
@@ -359,7 +379,30 @@ def _title_author(row: dict[str, str]) -> tuple[str, str]:
     return title, author
 
 
-def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> str | None:
+def _summary_rows(soup: BeautifulSoup, kind: str) -> list[dict[str, str]]:
+    """利用者のページにある期限なしの貸出表（No./貸出更新/タイトル/区分/バーコード番号/備考/更新回数）。"""
+    if kind != "loan":
+        return []
+    for table in soup.find_all("table"):
+        if table.find("table"):
+            continue
+        trs = table.find_all("tr")
+        if len(trs) < 2:
+            continue
+        headers = _cells(trs[0])
+        joined = " ".join(headers)
+        if any(k in joined for k in TITLE_KEYS) and ("貸出更新" in joined or "バーコード" in joined):
+            rows = []
+            for tr in trs[1:]:
+                vals = _cells(tr)
+                if len(vals) >= 2:
+                    rows.append({h: (vals[i] if i < len(vals) else "") for i, h in enumerate(headers)})
+            return rows
+    return []
+
+
+def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> tuple[str, str] | None:
+    """一覧ページへのリンクを (href, 文言) で返す。javascript: リンクも返す（呼び出し側でクリック）。"""
     ng = ("履歴", "かご", "ログ", "延長", "取消", "照会", "候補") if kind == "loan" \
         else ("履歴", "かご", "ログ", "取消", "方法", "照会", "候補")
     for word in words:  # 具体的な語から順に探す
@@ -369,9 +412,9 @@ def _find_link(soup: BeautifulSoup, words: tuple[str, ...], kind: str) -> str | 
                     and not any(x in text for x in NOT_MINE_WORDS)
                     and "BEST" not in a["href"].upper() and "NEWBOOK" not in a["href"].upper()):
                 href = a["href"]
-                if href.startswith(("javascript:", "#")):
+                if href.startswith("#"):
                     continue
-                return href
+                return href, text
     return None
 
 
