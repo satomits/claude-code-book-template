@@ -109,8 +109,9 @@ async def main_async(config_path: Path | None = None, detail: bool = False,
 
     results = [result_slots[lib_id] for lib_id in libraries if result_slots[lib_id] is not None]  # type: ignore[misc]
 
-    from .pickup import apply_pickup_estimates, sort_items
+    from .pickup import apply_pickup_estimates, sort_items, tidy_statuses
     apply_pickup_estimates(results, state_path or Path("pickup_state.json"))
+    tidy_statuses(results)
     sort_items(results)
 
     print_results(results)

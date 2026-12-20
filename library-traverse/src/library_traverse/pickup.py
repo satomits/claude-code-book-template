@@ -117,6 +117,25 @@ def apply_pickup_estimates(results: list[LibraryResult], state_path: Path,
         pass
 
 
+def tidy_statuses(results: list[LibraryResult]) -> None:
+    """
+    状態欄の冗長な表示を消す。
+    - 「2番目」「2位」だけ（海老名など）: 順位欄と重複するので順位に移して状態は空に
+    - 「予約中」だけ: 順番待ちであることは順位欄で分かるので空に
+    """
+    for r in results:
+        for item in r.reservations:
+            st = item.status.strip()
+            m = re.fullmatch(r"(\d+)\s*(?:番目|位)", st.translate(_ZEN2HAN))
+            if m:
+                if item.position is None:
+                    item.position = int(m.group(1))
+                item.status = ""
+            elif st == "予約中":
+                item.status = ""
+
+
+_ZEN2HAN = str.maketrans("０１２３４５６７８９", "0123456789")
 _FAR = date.max
 
 
