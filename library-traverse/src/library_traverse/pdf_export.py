@@ -94,7 +94,7 @@ tr:last-child td { border-bottom: none; }
 .col-title  { width: 34%; }
 .col-author { width: 18%; }
 .col-due    { width: 12%; text-align: center; white-space: nowrap; }
-.col-renew  { width: 6%;  text-align: center; }
+.col-renew  { width: 10%; text-align: center; white-space: nowrap; }
 .col-status { width: 12%; text-align: center; white-space: nowrap; }
 .col-pos    { width: 6%;  text-align: center; }
 .col-until  { width: 12%; text-align: center; white-space: nowrap; }
@@ -141,13 +141,12 @@ def _loans_table(loans: list[LoanItem]) -> str:
     for item in loans:
         cls = _due_class(item)
         due = f'<span class="{cls}">{escape(item.due_str())}</span>'
-        renewable = "○" if item.is_renewable else "×"
         rows.append(
             f"<tr>"
             f'<td class="col-title">{escape(item.title)}</td>'
             f'<td class="col-author">{escape(item.author)}</td>'
             f'<td class="col-due">{due}</td>'
-            f'<td class="col-renew">{renewable}</td>'
+            f'<td class="col-renew">{item.renewal_str()}</td>'
             f"</tr>"
         )
     return (
@@ -160,7 +159,7 @@ def _loans_table(loans: list[LoanItem]) -> str:
         '<th class="col-title">タイトル</th>'
         '<th class="col-author">著者</th>'
         '<th class="col-due">返却期限</th>'
-        '<th class="col-renew">更新</th>'
+        '<th class="col-renew">延長</th>'
         "</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody>"
         "</table>"

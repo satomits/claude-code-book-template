@@ -18,7 +18,7 @@
   日付テーブル: th「順番・状態」→状態/順位, th「取置期限」→取置期限日
 """
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from bs4 import BeautifulSoup, NavigableString, Comment
 from playwright.async_api import async_playwright, Page, TimeoutError as PlaywrightTimeout
@@ -26,6 +26,7 @@ from playwright.async_api import async_playwright, Page, TimeoutError as Playwri
 from ..models import LoanItem, ReservationItem
 
 BASE_URL = "https://ebina.city-library.jp"
+JST = timezone(timedelta(hours=9))
 
 
 class EbinaLibrary:
@@ -98,7 +99,23 @@ class EbinaLibrary:
 
     async def get_loans(self) -> list[LoanItem]:
         soup = await self._load_page("/mypage/lending-status/")
-        return _parse_loans(soup)
+        items = _parse_loans(soup)
+        # 一覧の「延長する」ボタンだけでは予約の有無が分からないので、詳細ページの予約件数を見る
+        # （利用案内: 予約が入っていない場合に限り一度だけ延長できる。期限を過ぎた本は不可）
+        for item, path in zip(items, _loan_detail_paths(soup)):
+            count = None
+            if path:
+                try:
+                    count = _parse_reserve_count(await self._load_page(path))
+                except Exception:
+                    pass
+            if count is None:
+                # 確かめられないときは「延長可」と言い切らない
+                item.is_renewable = None
+            else:
+                item.has_reservation = count > 0
+                item.is_renewable = item.is_renewable and count == 0
+        return items
 
     async def get_reservations(self) -> list[ReservationItem]:
         soup = await self._load_page("/mypage/reservation-list/")
@@ -173,8 +190,30 @@ def _parse_loans(soup: BeautifulSoup) -> list[LoanItem]:
         author = _get_author(book_div)
         status_map = _get_status_table(book_div)
         due_text = status_map.get("返却予定日", "")
-        items.append(LoanItem(title=title, author=author, due_date=_parse_date(due_text)))
+        due_date = _parse_date(due_text)
+        button = any("延長する" in b.get_text() and not b.has_attr("disabled")
+                     for b in book_div.find_all("button"))
+        overdue = due_date is not None and due_date < datetime.now(JST).date()
+        # 予約の有無を確かめるまでは「延長可」と言い切れないので、延長できない場合だけここで決める
+        blocked = not button or overdue or "延長" in status_map.get("状態", "")
+        items.append(LoanItem(title=title, author=author, due_date=due_date, is_renewable=not blocked))
     return items
+
+
+def _loan_detail_paths(soup: BeautifulSoup) -> list[str]:
+    """貸出一覧の各本の詳細ページのパス（_parse_loans と同じ並び）"""
+    paths: list[str] = []
+    for book_div in soup.find_all("div", class_="p-mypage-book"):
+        if _get_title(book_div):
+            a = book_div.find("a", href=re.compile(r"^/library/book-detail/"))
+            paths.append(a["href"] if a else "")
+    return paths
+
+
+def _parse_reserve_count(soup: BeautifulSoup) -> int | None:
+    """詳細ページの「所蔵件数 1件（予約件数 0件）」の予約件数"""
+    m = re.search(r"予約件数\s*(\d+)\s*件", soup.get_text(" "))
+    return int(m.group(1)) if m else None
 
 
 def _parse_reservations(soup: BeautifulSoup) -> list[ReservationItem]:

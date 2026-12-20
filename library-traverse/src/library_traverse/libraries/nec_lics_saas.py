@@ -107,7 +107,7 @@ class NecLicsSaasScraper:
         """
         await self._enrich_from_list(reservations, "/webopac/userlist.do?type=3&page=1",
                                      self._res_detail_urls)
-        if any(not item.author for item in loans):
+        if loans:
             # ポータルの貸出表にはリンクが無いので、貸出一覧の書名リンクから biblid を拾う
             page = self._page
             assert page is not None
@@ -120,6 +120,7 @@ class NecLicsSaasScraper:
                 if m:
                     ids.setdefault(a.get_text(strip=True), m.group(1))
             biblids = [ids.get(item.title, "") for item in loans]
+            _apply_renewal(soup, loans)
             await self._enrich_from_list(loans, "/webopac/userlist.do?type=2&page=1", biblids)
 
     async def _enrich_from_list(self, items: list, list_path: str, biblids: list[str]) -> None:
@@ -356,6 +357,26 @@ def _parse_userlist_reservations(soup: BeautifulSoup, base_url: str) -> tuple[li
         ))
         urls.append(detail_url)
     return items, urls
+
+
+def _apply_renewal(soup: BeautifulSoup, loans: list) -> None:
+    """貸出一覧(type=2)の「注意」「貸出延長」欄から、予約の有無と延長できるかを読む。"""
+    by_title = {item.title: item for item in loans}
+    for tr in soup.select("table.lendListTbl tr"):
+        links = tr.find_all("a", href=re.compile(r"search_detail\("))
+        item = next((by_title[t] for a in links if (t := a.get_text(strip=True)) in by_title), None)
+        if item is None:
+            continue
+        # 書名に「予約」を含む本と取り違えないよう、書名の欄を除いて見る
+        cells = [td for td in tr.find_all("td") if not td.find("a", href=re.compile(r"search_detail\("))]
+        notes = " ".join([td.get_text(" ", strip=True) for td in cells]
+                         + [img.get("alt", "") for td in cells for img in td.find_all("img")])
+        if "予約" in notes:
+            item.has_reservation = True
+            item.is_renewable = False
+        elif tr.find(attrs={"onclick": re.compile("action_encho")}) \
+                or tr.find("a", href=re.compile("action_encho")):
+            item.is_renewable = True
 
 
 def _parse_author_from_searchdetail(soup: BeautifulSoup) -> str:

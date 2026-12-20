@@ -248,6 +248,8 @@ def _parse_yamato_loans(soup: BeautifulSoup) -> list[LoanItem]:
     rows = table.find_all("tr")
     # ヘッダー行から返却期日の列を特定する
     due_col: int | None = None
+    rsv_col: int | None = None
+    ext_col: int | None = None
     if rows:
         headers = [th.get_text(strip=True) for th in rows[0].find_all("th")]
         for idx, h in enumerate(headers):
@@ -255,6 +257,8 @@ def _parse_yamato_loans(soup: BeautifulSoup) -> list[LoanItem]:
                 # th の No. 列は th なので td のインデックスは 1 つずれる
                 due_col = idx - 1
                 break
+        rsv_col = next((i - 1 for i, h in enumerate(headers) if "予約数" in h), None)
+        ext_col = next((i - 1 for i, h in enumerate(headers) if "延長回数" in h), None)
     for tr in rows[1:]:  # ヘッダー行スキップ
         tds = tr.find_all("td")
         if len(tds) < 2:
@@ -283,8 +287,23 @@ def _parse_yamato_loans(soup: BeautifulSoup) -> list[LoanItem]:
                     if d:
                         due_date = d
                         break
-        items.append(LoanItem(title=title, author=author, due_date=due_date))
+        # 「予約が入っていたり、貸出延長をしたことがある場合、貸出延長できません」（貸出一覧の案内文）
+        reservations = _int_cell(tds, rsv_col)
+        extensions = _int_cell(tds, ext_col)
+        items.append(LoanItem(
+            title=title, author=author, due_date=due_date,
+            is_renewable=None if reservations is None or extensions is None
+            else reservations == 0 and extensions == 0,
+            has_reservation=None if reservations is None else reservations > 0,
+        ))
     return items
+
+
+def _int_cell(tds: list, col: int | None) -> int | None:
+    if col is None or col >= len(tds):
+        return None
+    text = _cell(tds[col])
+    return int(text) if text.isdigit() else None
 
 
 # ===== 旧 httpx ベース用パーサ (町田市用) =====

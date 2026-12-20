@@ -9,11 +9,17 @@ class LoanItem:
     title: str
     author: str = ""
     due_date: date | None = None
-    is_renewable: bool = True
-    renewals_done: int = 0
+    is_renewable: bool | None = None     # 延長できるか（None: ページから読み取れない）
+    has_reservation: bool | None = None  # 次の予約が入っているか（None: 読み取れない）
 
     def due_str(self) -> str:
         return self.due_date.strftime("%Y/%m/%d") if self.due_date else "不明"
+
+    def renewal_str(self) -> str:
+        """「予約あり」「延長可」。延長済みなどで延長できない本や、読み取れない本は空文字。"""
+        if self.has_reservation:
+            return "予約あり"
+        return "延長可" if self.is_renewable else ""
 
     def overdue(self) -> bool:
         return self.due_date is not None and self.due_date < date.today()

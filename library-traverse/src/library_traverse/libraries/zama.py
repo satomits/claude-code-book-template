@@ -36,6 +36,8 @@ POSITION_KEYS = ("順位",)
 UNTIL_KEYS = ("取置期限", "取り置き期限", "取置", "取り置", "期限")
 # 「予約確保日」は用意できた日で、取置期限ではない（実測 2026-12: No./状況/順位/タイトル/予約確保日/予約繰下期間/受取館/連絡方法）
 READY_ON_KEYS = ("確保日",)
+RENEW_KEYS = ("貸出更新",)
+NOTE_KEYS = ("備考",)  # 「予約待ちあり」など
 PICKUP_KEYS = ("受取",)
 # 状態欄の文言のうち表示しないもの（「予約解除可能」は順番待ちの意味だが、受取可能と紛らわしい）
 HIDDEN_STATUSES = ("予約解除可能",)
@@ -50,6 +52,14 @@ EMPTY_MARKERS = {
     "loan": ("貸出データはありません", "貸出中の資料はありません"),
     "reservation": ("予約データはありません", "予約中の資料はありません"),
 }
+
+
+def _renewable(row: dict[str, str]) -> bool | None:
+    """「貸出更新」欄: 延長できない本は「更新できません」、できる本は更新ボタン"""
+    text = _pick(row, RENEW_KEYS)
+    if not text:
+        return None
+    return "できません" not in text
 
 
 def _status(row: dict[str, str]) -> str:
@@ -191,6 +201,8 @@ class ZamaLibrary:
                 title=title,
                 author=author,
                 due_date=_parse_date(_pick(r, DUE_KEYS)),
+                is_renewable=_renewable(r),
+                has_reservation="予約" in _pick(r, NOTE_KEYS) or None,
             ))
         return items
 

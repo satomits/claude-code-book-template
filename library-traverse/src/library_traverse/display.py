@@ -53,16 +53,15 @@ def print_results(results: list[LibraryResult]) -> None:
             loan_table.add_column("タイトル", max_width=50)
             loan_table.add_column("著者", max_width=20)
             loan_table.add_column("返却期限", justify="center", min_width=10)
-            loan_table.add_column("更新", justify="center")
+            loan_table.add_column("延長", justify="center")
 
             for item in result.loans:
                 style = _due_style(item)
-                renewable = "○" if item.is_renewable else "×"
                 loan_table.add_row(
                     item.title,
                     item.author,
                     f"[{style}]{item.due_str()}[/{style}]",
-                    renewable,
+                    item.renewal_str(),
                 )
             lines.append(loan_table)
         else:

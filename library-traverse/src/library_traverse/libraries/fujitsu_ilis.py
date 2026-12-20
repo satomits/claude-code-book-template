@@ -130,6 +130,8 @@ def _parse_ilis_loans(soup: BeautifulSoup) -> list[LoanItem]:
     if table is None:
         return items
     rows = table.find_all("tr")
+    headers = [c.get_text(strip=True) for c in rows[0].find_all(["th", "td"])] if rows else []
+    note_col = next((i for i, h in enumerate(headers) if "備考" in h), None)
     for tr in rows[1:]:  # ヘッダー行をスキップ
         tds = tr.find_all("td")
         if len(tds) < 3:
@@ -155,7 +157,14 @@ def _parse_ilis_loans(soup: BeautifulSoup) -> list[LoanItem]:
             if m:
                 due_date = _parse_date_jp(m.group(1))
                 break
-        items.append(LoanItem(title=title, author=author, due_date=due_date))
+        renewable, reserved = None, None
+        if note_col is not None and note_col < len(tds):
+            # 備考: 「予約があります」「延滞しています」「延長済みです」「申請中」。どれも無ければ延長できる
+            note = re.sub(r"\s+", "", tds[note_col].get_text())
+            reserved = "予約" in note
+            renewable = not re.search(r"予約|延滞|延長済|申請中", note)
+        items.append(LoanItem(title=title, author=author, due_date=due_date,
+                              is_renewable=renewable, has_reservation=reserved))
     return items
 
 

@@ -2,7 +2,7 @@
 from datetime import date, datetime, timezone, timedelta
 from html import escape
 
-from .models import LibraryResult
+from .models import LibraryResult, LoanItem
 
 
 _CSS = """
@@ -105,6 +105,8 @@ h1 {
 .badge-due        { background: #e8f5e9; color: #2e7d32; }
 .badge-due-soon   { background: #fff8e1; color: #f57f17; }
 .badge-overdue    { background: #ffebee; color: #c62828; }
+.badge-renewable  { background: #e0f2f1; color: #00695c; }
+.badge-reserved   { background: #fff3e0; color: #bf360c; }
 .badge-status     { background: #e3f2fd; color: #1565c0; }
 .badge-position   { background: #f3e5f5; color: #6a1b9a; }
 .badge-hours      { background: #e8f5e9; color: #2e7d32; font-size: 11px; padding: 2px 7px; border-radius: 10px; }
@@ -131,6 +133,14 @@ def _due_badge(due: date | None) -> str:
     if days <= 3:
         return f'<span class="badge badge-due-soon">返却期限 {fmt}（あと{days}日）</span>'
     return f'<span class="badge badge-due">返却期限 {fmt}</span>'
+
+
+def _renewal_badge(loan: LoanItem) -> str:
+    text = loan.renewal_str()
+    if not text:
+        return ""
+    cls = "badge-reserved" if loan.has_reservation else "badge-renewable"
+    return f'<span class="badge {cls}">{text}</span>'
 
 
 def generate_html(results: list[LibraryResult]) -> str:
@@ -166,10 +176,11 @@ def generate_html(results: list[LibraryResult]) -> str:
                 for loan in r.loans:
                     author = f'<span>{escape(loan.author)}</span>' if loan.author else ""
                     due = _due_badge(loan.due_date)
+                    renewal = _renewal_badge(loan)
                     parts.append(
                         f'<div class="item">'
                         f'<div class="item-title">{escape(loan.title)}</div>'
-                        f'<div class="item-meta">{author}{due}</div>'
+                        f'<div class="item-meta">{author}{due}{renewal}</div>'
                         f'</div>'
                     )
             else:

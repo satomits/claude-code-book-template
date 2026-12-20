@@ -188,7 +188,13 @@ def _parse_limedio_loans(soup: BeautifulSoup) -> list[LoanItem]:
 
         author = _extract_author(report)
         due_date = _parse_date(m.group(1))
-        items.append(LoanItem(title=title, author=author, due_date=due_date))
+        reserved = report.find("span", class_="icon-reserveExist") is not None
+        # 延長できる本にだけ〔貸出延長〕ボタンが出る（横浜の案内文）
+        button = any("延長" in (b.get("value") or b.get_text())
+                     for b in report.find_all(["a", "button", "input"]))
+        items.append(LoanItem(title=title, author=author, due_date=due_date,
+                              is_renewable=(button and not reserved) or None,
+                              has_reservation=reserved or None))
     return items
 
 
