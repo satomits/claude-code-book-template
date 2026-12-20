@@ -117,11 +117,15 @@ def apply_pickup_estimates(results: list[LibraryResult], state_path: Path,
         pass
 
 
+# 順番待ちを表すだけの状態（完全一致のときだけ消す。「回送中」などは残す）
+WAITING_STATUSES = ("予約中", "予約中です", "予約返却待ち")
+
+
 def tidy_statuses(results: list[LibraryResult]) -> None:
     """
     状態欄の冗長な表示を消す。
     - 「2番目」「2位」だけ（海老名など）: 順位欄と重複するので順位に移して状態は空に
-    - 「予約中」だけ: 順番待ちであることは順位欄で分かるので空に
+    - 「予約中」「予約返却待ち」など（WAITING_STATUSES）だけ: 順番待ちであることは順位欄で分かるので空に
     """
     for r in results:
         for item in r.reservations:
@@ -131,7 +135,7 @@ def tidy_statuses(results: list[LibraryResult]) -> None:
                 if item.position is None:
                     item.position = int(m.group(1))
                 item.status = ""
-            elif st == "予約中":
+            elif st in WAITING_STATUSES:
                 item.status = ""
 
 
